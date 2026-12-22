@@ -3,7 +3,9 @@ import {
   PersistenceError,
   TicketRepository,
   ValidationError,
+  checkResultProgress,
   createBackup,
+  drawRefreshPlan,
   evaluateTicket,
   expectedDrawYear,
   formatEuro,
@@ -49,7 +51,7 @@ const PRIZE_LABELS = Object.freeze({
 
 const STATUS_COPY = Object.freeze({
   0: ['Todavía no ha empezado', 'La comprobación seguirá pendiente hasta que comience el sorteo.'],
-  1: ['Sorteo en curso', 'Los premios se publican poco a poco; un número aún podría aparecer.'],
+  1: ['Sorteo en curso', 'Los premios son provisionales. Todavía pueden salir nuevos números y aumentar los importes.'],
   2: ['Lista provisional', 'El sorteo terminó, pero la lista todavía no es oficial.'],
   3: ['Lista oficial disponible', 'El servidor indica que ya existe una lista oficial.'],
   4: ['Sorteo finalizado', 'Los resultados del servidor están basados en la lista oficial.'],
@@ -81,6 +83,9 @@ let repository;
 let localStorageHandle;
 let toastTimer;
 let modalFocusReturn;
+let refreshTimer;
+let lastTicketId;
+let modalTicketId;
 
 const byId = (id) => document.getElementById(id);
 const all = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -125,7 +130,32 @@ function init() {
   populateYearInput();
   renderAll();
   handleImportLanding();
+  scheduleRefresh();
   void Promise.allSettled(LOTTERIES.map((lottery) => loadData(lottery)));
+}
+
+function scheduleRefresh() {
+  window.clearTimeout(refreshTimer);
+  if (document.hidden || navigator.onLine === false) return;
+  const { delay } = drawRefreshPlan(state.lottery, selectedYear(), state.bundles[state.lottery]);
+  if (delay !== null) refreshTimer = window.setTimeout(refreshVisibleDraw, delay);
+}
+
+function refreshVisibleDraw() {
+  scheduleRefresh();
+  const lottery = state.lottery;
+  if (document.hidden || state.load[lottery].loading) return;
+  if (navigator.onLine === false) {
+    renderAll();
+    return;
+  }
+  const bundle = state.bundles[lottery];
+  const resumeUnfinished = bundle?.drawYear === selectedYear()
+    && bundle.status > 0 && bundle.status < 4
+    && Date.now() - Date.parse(bundle.receivedAt) > 300_000;
+  if (resumeUnfinished || drawRefreshPlan(lottery, selectedYear(), bundle).active) {
+    void loadData(lottery, { background: true });
+  }
 }
 
 function bindEvents() {
@@ -181,7 +211,21 @@ function bindEvents() {
       }
     }
   });
-  window.addEventListener('online', () => void loadData(state.lottery, { announce: true }));
+  document.addEventListener('visibilitychange', refreshVisibleDraw);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted) refreshVisibleDraw();
+  });
+  window.addEventListener('offline', () => {
+    scheduleRefresh();
+    for (const lottery of LOTTERIES) {
+      if (state.bundles[lottery]) state.bundles[lottery].source = 'cache';
+      if (state.currentStatuses[lottery]) state.currentStatuses[lottery].source = 'cache';
+    }
+    renderAll();
+  });
+  window.addEventListener('online', () => {
+    if (!document.hidden) void loadData(state.lottery, { announce: true });
+  });
   window.addEventListener('storage', handleStorageChange);
 }
 
@@ -199,6 +243,7 @@ function handleYearChange(event) {
   try {
     state.yearByLottery[state.lottery] = normalizeDrawYear(event.target.value);
     renderAll();
+    refreshVisibleDraw();
   } catch (error) {
     showModal('Año incorrecto', error.message, 'error');
     populateYearInput();
@@ -258,6 +303,7 @@ function switchLottery(lottery) {
   restoreDraft();
   renderAll();
   if (!state.bundles[lottery] && !state.load[lottery].loading) void loadData(lottery);
+  refreshVisibleDraw();
 }
 
 async function fetchJSON(url, timeoutMs = 12_000) {
@@ -282,16 +328,16 @@ async function loadData(lottery = state.lottery, options = {}) {
   state.requests[lottery] = requestId;
   state.load[lottery] = { loading: true, error: null };
   if (options.announce) toast('Actualizando datos…');
-  renderFreshness();
+  if (!options.background) renderFreshness();
   let currentStatusError = null;
   let currentStatusUpdated = false;
   try {
-    const responses = await Promise.allSettled([
-      fetchJSON(API[lottery].numbers),
-      fetchJSON(API[lottery].summary),
-      fetchJSON(API[lottery].status),
-      fetchJSON(API[lottery].currentStatus),
-    ]);
+    // Share a cache key across clients and all four documents for this minute.
+    const live = drawRefreshPlan(lottery, expectedDrawYear(lottery), state.bundles[lottery]).active;
+    const suffix = live ? `?minute=${Math.floor(Date.now() / 60_000)}` : '';
+    const responses = await Promise.allSettled(
+      ['numbers', 'summary', 'status', 'currentStatus'].map(key => fetchJSON(API[lottery][key] + suffix)),
+    );
     if (state.requests[lottery] !== requestId) return;
 
     const currentStatusResponse = responses[3];
@@ -320,8 +366,19 @@ async function loadData(lottery = state.lottery, options = {}) {
       source: 'network',
       receivedAt: new Date().toISOString(),
     });
+    const previous = state.bundles[lottery];
+    checkResultProgress(previous, bundle);
     state.bundles[lottery] = bundle;
     state.load[lottery] = { loading: false, error: null, currentStatusError };
+    if (options.background && previous?.source === 'network'
+        && bundle.drawYear === selectedYear() && previous.drawYear === bundle.drawYear
+        && previous.publishedAt === bundle.publishedAt && previous.status === bundle.status
+        && Object.keys(previous.prizes).length === Object.keys(bundle.prizes).length
+        && bundle.status > 0) {
+      // Keep focus, scroll position and screen readers undisturbed on a no-op.
+      if (byId('dataFreshness')?.dataset.state === 'loading') renderFreshness();
+      return;
+    }
     if (localStorageHandle) writeApiCache(localStorageHandle, bundle);
     populateYearInput();
     renderAll();
@@ -340,9 +397,11 @@ async function loadData(lottery = state.lottery, options = {}) {
     if (state.bundles[lottery]) state.bundles[lottery] = { ...state.bundles[lottery], source: 'cache' };
     state.load[lottery] = { loading: false, error, currentStatusError };
     renderAll();
-    if (options.announce || lottery === state.lottery) {
+    if (options.announce || (lottery === state.lottery && !options.background)) {
       toast('No se pudo actualizar. Tus décimos siguen guardados.');
     }
+  } finally {
+    if (lottery === state.lottery && state.requests[lottery] === requestId) scheduleRefresh();
   }
 }
 
@@ -370,9 +429,12 @@ function handleTicketSubmit(event) {
     state.editingId = null;
     if (wasEditing) restoreDraft(ticket.lottery);
     else resetTicketForm();
+    lastTicketId = ticket.id;
     populateYearInput();
     renderAll();
-    showTicketResult(ticket);
+    const outcome = ticketResult(ticket);
+    showModal(outcome.title, ticketMessage(ticket, outcome), outcome.kind === 'winner' ? 'success' : 'info');
+    modalTicketId = ticket.id;
   } catch (error) {
     handleActionError(error);
   }
@@ -443,6 +505,7 @@ function beginEdit(id) {
   if (byId('commentInput')) byId('commentInput').value = ticket.note;
   setEditingUI(true);
   switchTab('buscar');
+  scheduleRefresh();
   byId('numberInput')?.focus();
   toast(ticket.drawYear === null ? 'Elige un año y guarda los cambios.' : 'Editando décimo');
 }
@@ -487,9 +550,19 @@ function deleteVisibleTickets() {
   }
 }
 
-function showTicketResult(ticket) {
-  const result = ticketResult(ticket);
+function ticketMessage(ticket, result) {
+  return `El número ${ticket.number} está guardado. ${result.message}`;
+}
+
+function renderLastTicket() {
   const container = byId('searchResult');
+  const ticket = state.tickets.find(item => item.id === lastTicketId
+    && item.lottery === state.lottery && item.drawYear === selectedYear());
+  if (!ticket) {
+    container?.replaceChildren();
+    return;
+  }
+  const result = ticketResult(ticket);
   if (container) {
     const card = element('div', { className: `result-card ${result.kind}` }, [
       element('p', { className: 'eyebrow', text: result.kind === 'winner' ? 'Resultado' : 'Consulta guardada' }),
@@ -498,12 +571,17 @@ function showTicketResult(ticket) {
     ]);
     container.replaceChildren(card);
   }
-  showModal(result.title, `El número ${ticket.number} está guardado. ${result.message}`, result.kind === 'winner' ? 'success' : 'info');
+  if (modalTicketId === ticket.id && !byId('modal')?.hidden) {
+    byId('modalTitle').textContent = result.title;
+    byId('modalMessage').textContent = ticketMessage(ticket, result);
+    byId('modalIcon').textContent = result.kind === 'winner' ? '✦' : 'i';
+  }
 }
 
 function renderAll() {
   renderDrawIdentity();
   updateCount();
+  renderLastTicket();
   renderHistory();
   renderPortfolioSummary();
   renderSummary();
@@ -645,7 +723,7 @@ function renderSummary() {
   if (availability.kind === 'stale-not-started') {
     container.replaceChildren(element('div', {
       className: 'empty-state unavailable',
-      text: 'La fecha del sorteo ya ha pasado y el estado todavía no se ha actualizado. No se mostrarán conclusiones.',
+      text: 'Esperando los primeros premios. Aparecerán aquí cuando se publiquen.',
     }));
     return;
   }
@@ -671,7 +749,7 @@ function renderSummary() {
     const display = item.value === -1 ? 'Pendiente' : String(item.value).padStart(item.digits, '0');
     return element('article', { className: `summary-item ${index < 3 ? 'major' : ''}` }, [
       element('span', { className: 'prize-name', text: PRIZE_LABELS[state.lottery][index] }),
-      element('strong', { className: 'prize-value', text: display }),
+      element('strong', { className: item.value === -1 ? 'prize-value pending' : 'prize-value', text: display }),
     ]);
   });
   container.replaceChildren(...items);
@@ -698,8 +776,8 @@ function renderStatus() {
     return;
   }
   if (availability.kind === 'stale-not-started') {
-    title.textContent = 'Estado pendiente de actualización';
-    message.textContent = 'La fecha prevista del sorteo ya ha pasado. No se usará el estado «no comenzado» para decidir resultados.';
+    title.textContent = 'Esperando los primeros premios';
+    message.textContent = 'Todavía no hay una lista de resultados para este sorteo. Tus décimos siguen guardados.';
     dot.classList.add('unavailable');
     return;
   }
@@ -742,13 +820,24 @@ function renderFreshness() {
   if (load.loading) {
     target.textContent = 'Actualizando resultados…';
     target.dataset.state = 'loading';
-  } else if (bundle?.drawYear === selectedYear()) {
-    const received = new Intl.DateTimeFormat('es-ES', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(bundle.receivedAt));
-    target.textContent = `${bundle.source === 'cache' ? 'Copia local' : 'Actualizado'} · ${received}`;
-    target.dataset.state = bundle.source === 'cache' ? 'cached' : 'fresh';
+  } else if (bundle?.drawYear === selectedYear() && bundle.status > 0) {
+    const time = new Intl.DateTimeFormat('es-ES', {
+      dateStyle: 'short', timeStyle: 'short', timeZone: 'Europe/Madrid',
+    }).format(new Date(bundle.publishedAt || bundle.receivedAt));
+    const cached = bundle.source === 'cache';
+    const count = bundle.summary.filter(item => item.value !== -1).length;
+    const progress = bundle.status === 1 && state.lottery === 'navidad' ? ` · ${count} de 13 premios principales` : '';
+    target.textContent = `${cached ? 'Copia local · ' : ''}${STATUS_COPY[bundle.status][0]}${progress} · ${time} (Madrid)`;
+    target.dataset.state = cached ? 'cached' : bundle.status === 1 ? 'live' : 'fresh';
   } else if (currentStatus?.drawYear === selectedYear()) {
-    const received = new Intl.DateTimeFormat('es-ES', { dateStyle: 'short', timeStyle: 'short' }).format(new Date(currentStatus.receivedAt));
-    target.textContent = `${currentStatus.source === 'cache' ? 'Último estado válido' : `Estado ${currentStatus.drawYear} actualizado`} · ${received}`;
+    const start = new Date(currentStatus.drawDate);
+    const date = new Intl.DateTimeFormat('es-ES', {
+      dateStyle: 'medium', timeStyle: 'short', timeZone: 'Europe/Madrid',
+    }).format(start);
+    const description = currentStatus.status === 0 && new Date() < start
+      ? `Inicio previsto · ${date} (Madrid)`
+      : 'Esperando resultados actualizados';
+    target.textContent = currentStatus.source === 'cache' ? `Copia local · ${description}` : description;
     target.dataset.state = currentStatus.source === 'cache' ? 'cached' : 'fresh';
   } else if (!bundle) {
     target.textContent = load.error instanceof ValidationError
@@ -899,6 +988,7 @@ function toast(message) {
 }
 
 function showModal(title, message, type = 'info') {
+  modalTicketId = null;
   const modal = byId('modal');
   if (!modal) return toast(`${title}: ${message}`);
   if (modal.hidden) modalFocusReturn = document.activeElement;
@@ -913,6 +1003,7 @@ function showModal(title, message, type = 'info') {
 }
 
 function closeModal() {
+  modalTicketId = null;
   const modal = byId('modal');
   if (!modal) return;
   modal.classList.remove('contact-mode');

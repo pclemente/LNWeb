@@ -7,7 +7,9 @@ import {
   STORAGE_KEYS,
   TicketRepository,
   ValidationError,
+  checkResultProgress,
   createBackup,
+  drawRefreshPlan,
   evaluateTicket,
   expectedDrawYear,
   formatEuro,
@@ -120,6 +122,64 @@ test('default years follow the Spanish lottery season without hiding a just-fini
   assert.equal(expectedDrawYear('navidad', new Date('2027-01-01T12:00:00Z')), 2027);
   assert.equal(expectedDrawYear('nino', new Date('2026-01-31T22:30:00Z')), 2026);
   assert.equal(expectedDrawYear('nino', new Date('2026-02-01T12:00:00Z')), 2027);
+});
+
+test('overnight tabs refresh only inside the Madrid window and stop on verification', () => {
+  const start = new Date('2026-12-22T08:00:00Z');
+  const live = { lottery: 'navidad', drawYear: 2026, status: 1 };
+  const history = { ...live, drawYear: 2025, status: 4 };
+  const plan = (bundle, at = start) => drawRefreshPlan('navidad', 2026, bundle, at);
+  assert.deepEqual(plan(history, new Date('2026-12-22T07:59:59Z')), { active: false, delay: 1000 });
+  assert.deepEqual(plan(history), { active: true, delay: 60_000 });
+  assert.deepEqual(plan(null), { active: true, delay: 60_000 });
+  assert.equal(plan(live).delay, 60_000);
+  assert.equal(plan({ ...live, status: 2 }).delay, 300_000);
+  assert.equal(plan({ ...live, status: 4 }).delay, null);
+  assert.equal(plan(live, new Date('2026-12-22T18:00:00Z')).delay, null);
+  assert.equal(drawRefreshPlan('navidad', 2025, null, start).delay, null);
+  assert.equal(drawRefreshPlan('nino', 2027, null, start).delay, null);
+  assert.equal(drawRefreshPlan('nino', 2027, null, new Date('2027-01-06T11:00:00Z')).active, true);
+});
+
+test('the first pedrea can arrive before all thirteen major prizes', () => {
+  const summary = Object.fromEntries(Array.from({ length: 13 }, (_, i) => [`numero${i + 1}`, -1]));
+  const raw = bundleInput('navidad', { statusCode: 1, summary });
+  raw.numbers = { year: '2026', status: '1', '5': '1000' };
+  const live = validateApiBundle('navidad', raw);
+  const ticket = { lottery: 'navidad', drawYear: 2026, number: '00005', stakeCents: 250 };
+  assert.equal(evaluateTicket(ticket, live).title, 'Premio provisional');
+  assert.equal(evaluateTicket(ticket, live).prize.estimatedPrizeCents, 1250);
+  assert.equal(evaluateTicket({ ...ticket, number: '00006' }, live).kind, 'pending');
+  assert.equal(live.summary.filter(item => item.value !== -1).length, 0);
+  const storage = new MemoryStorage();
+  writeApiCache(storage, live);
+  assert.equal(readApiCache(storage, 'navidad').publishedAt, new Date(raw.summary.timestamp * 1000).toISOString());
+});
+
+test('stale results and lower interim prizes cannot replace the latest valid list', () => {
+  const live = validateApiBundle('navidad', bundleInput('navidad', { statusCode: 1 }));
+  const historical = { ...live, drawYear: 2025, status: 4 };
+  assert.doesNotThrow(() => checkResultProgress(historical, live));
+  assert.throws(() => checkResultProgress(live, historical), ValidationError);
+  assert.throws(() => checkResultProgress(live, { ...live, status: 0 }), ValidationError);
+  assert.throws(() => checkResultProgress(live, { ...live, publishedAt: '2026-12-21T08:00:00Z' }), ValidationError);
+  assert.throws(() => checkResultProgress(live, { ...live, prizes: {} }), ValidationError);
+  assert.throws(() => checkResultProgress(live, {
+    ...live, prizes: { ...live.prizes, '00042': 100 },
+  }), ValidationError);
+  assert.doesNotThrow(() => checkResultProgress(live, {
+    ...live, prizes: { ...live.prizes, '00042': 12000 },
+  }));
+});
+
+test('only a verified draw can return a definitive negative result', () => {
+  const ticket = { lottery: 'navidad', drawYear: 2026, number: '00099', stakeCents: 2000 };
+  for (const statusCode of [1, 2, 3, 4]) {
+    const bundle = validateApiBundle('navidad', bundleInput('navidad', { statusCode }));
+    assert.equal(evaluateTicket(ticket, bundle).kind === 'not-winner', statusCode === 4);
+    assert.equal(evaluateTicket({ ...ticket, number: '00042' }, bundle).title,
+      statusCode === 4 ? '¡Premiado!' : 'Premio provisional');
+  }
 });
 
 test('legacy web records migrate without deleting source values or inventing a year', () => {
@@ -476,7 +536,11 @@ test('results distinguish year mismatch, live pending, provisional, unavailable,
     statusCode: 0,
     summary: pendingSummary,
   }), { receivedAt: fixedNow.toISOString() });
-  assert.equal(evaluateTicket({ ...baseTicket, number: '00042' }, notStarted).kind, 'pending');
+  const ticket = { ...baseTicket, number: '00042' };
+  const before = new Date('2026-12-22T07:59:59Z');
+  const atStart = new Date('2026-12-22T08:00:00Z');
+  assert.equal(evaluateTicket(ticket, notStarted, { now: before }).kind, 'pending');
+  assert.equal(evaluateTicket(ticket, notStarted, { now: atStart }).kind, 'unavailable');
   const provisional = validateApiBundle('navidad', bundleInput('navidad', { statusCode: 2 }), { receivedAt: fixedNow.toISOString() });
   assert.equal(evaluateTicket(baseTicket, provisional).kind, 'provisional-none');
 });

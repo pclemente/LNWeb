@@ -1,7 +1,8 @@
-const CACHE = 'mi-loteria-shell-2026-8';
+const CACHE = 'mi-loteria-shell-2026-9';
 const SHELL = ['./', './index.html', './styles.css', './script.js', './app-core.js', './pwa.js', './privacy.html', './manifest.json', './images/icon-32.png', './images/icon-180.png', './images/icon-192.png', './images/icon-512.png', './images/uky.png', './images/cookie.jpg'];
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)));
+  const files = SHELL.map(path => new Request(path, { cache: 'reload' }));
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(files)));
   // Activate after old clients close, avoiding mixed application versions.
 });
 self.addEventListener('activate', event => {

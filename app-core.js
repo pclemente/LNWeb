@@ -237,6 +237,33 @@ function scheduledDrawDate(lottery, year) {
   return new Date(date);
 }
 
+// Keep a tab opened on the eve of the draw up to date, without polling
+// unrelated draws or relying on the device's local time zone.
+export function drawRefreshPlan(lottery, year, bundle, now = new Date()) {
+  const start = scheduledDrawDate(lottery, year).getTime();
+  const remaining = start - now.getTime();
+  const windowHours = lottery === 'navidad' ? 10 : 6;
+  const status = bundle?.lottery === lottery && bundle.drawYear === year ? bundle.status : 0;
+  if (status === 4 || remaining <= -windowHours * 3600_000 || remaining > 24 * 3600_000) {
+    return { active: false, delay: null };
+  }
+  if (remaining > 0) return { active: false, delay: remaining };
+  return { active: true, delay: status >= 2 ? 300_000 : 60_000 };
+}
+
+export function checkResultProgress(previous, incoming) {
+  if (!previous || previous.lottery !== incoming.lottery || previous.drawYear < incoming.drawYear) return;
+  if (previous.drawYear > incoming.drawYear || previous.status > incoming.status
+      || (previous.publishedAt && incoming.publishedAt < previous.publishedAt)) {
+    throw new ValidationError('La lista recibida es anterior a la que ya tienes.');
+  }
+  if (previous.status === 1 && incoming.status < 4 && Object.keys(previous.prizes).some(
+    (number) => !(incoming.prizes[number] >= previous.prizes[number])
+  )) {
+    throw new ValidationError('La nueva lista no incluye todos los premios publicados.');
+  }
+}
+
 function asValidDate(value, label) {
   const date = value instanceof Date ? new Date(value.getTime()) : new Date(value);
   if (!Number.isFinite(date.getTime())) throw new ValidationError(label);
@@ -315,6 +342,8 @@ export function validateApiBundle(lottery, rawBundle, options = {}) {
   }
   const drawYear = datasetYearFromTimestamp(rawBundle.summary.timestamp, normalizedLottery);
   if (drawYear === null) throw new ValidationError('El resumen no incluye una fecha de sorteo válida.');
+  const timestamp = Number(rawBundle.summary.timestamp);
+  const publishedAt = new Date(timestamp < 10_000_000_000 ? timestamp * 1000 : timestamp).toISOString();
   const declaredYears = [
     parsePayloadYear(rawBundle.numbers, 'La lista de premios'),
     parsePayloadYear(rawBundle.summary, 'El resumen'),
@@ -389,6 +418,7 @@ export function validateApiBundle(lottery, rawBundle, options = {}) {
     status,
     prizes,
     summary,
+    publishedAt,
     source: options.source === 'cache' ? 'cache' : 'network',
     receivedAt: asIsoDate(options.receivedAt, new Date().toISOString()),
   };
@@ -477,8 +507,8 @@ export function evaluateTicket(ticket, bundle, options = {}) {
   if (availability.kind === 'stale-not-started') {
     return {
       kind: 'unavailable',
-      title: 'Estado pendiente de actualización',
-      message: 'La fecha prevista del sorteo ya ha pasado. No se usará el estado «no comenzado» para decidir el resultado.',
+      title: 'Esperando los primeros premios',
+      message: 'Tu décimo está guardado. Aún no hay resultados para comprobarlo.',
     };
   }
   if (availability.kind === 'awaiting-results') {
@@ -515,7 +545,7 @@ export function evaluateTicket(ticket, bundle, options = {}) {
   if (prize) {
     return {
       kind: 'winner',
-      title: activeBundle.status === 2 ? 'Premiado en la lista provisional' : '¡Premiado!',
+      title: activeBundle.status === 4 ? '¡Premiado!' : 'Premio provisional',
       message: `Premio estimado para tu importe: ${formatEuro(prize.estimatedPrizeCents)}.`,
       prize,
       cached: activeBundle.source === 'cache',
@@ -528,11 +558,11 @@ export function evaluateTicket(ticket, bundle, options = {}) {
       message: 'El sorteo está en curso y este número aún podría aparecer.',
     };
   }
-  if (activeBundle.status === 2) {
+  if (activeBundle.status === 2 || activeBundle.status === 3) {
     return {
       kind: 'provisional-none',
-      title: 'Sin premio en la lista provisional',
-      message: 'El sorteo terminó, pero la lista aún no es oficial. Vuelve a comprobarlo más tarde.',
+      title: 'Pendiente de verificación',
+      message: 'Este número no figura en la lista provisional. Confirma el resultado con SELAE.',
     };
   }
   return {
@@ -1021,6 +1051,7 @@ export function readApiCache(storage, lottery) {
       status,
       prizes,
       summary,
+      publishedAt: parsed.publishedAt ? asIsoDate(parsed.publishedAt, null) : null,
       source: 'cache',
       receivedAt: asIsoDate(parsed.receivedAt, new Date(0).toISOString()),
     };

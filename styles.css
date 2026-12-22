@@ -11,3 +11,22 @@
 .ticket-result-detail,.cached-result{font-size:11px;line-height:1.55;color:var(--muted);margin:7px 0 0;max-width:540px}.cached-result{font-size:10px;color:var(--orange)}
 
 .result-badge.needs-review{color:var(--orange)}
+
+/* Resultados del sorteo */
+.draw-toolbar p[data-state="live"] { color: var(--mint); font-weight: 600; }
+.draw-toolbar p[data-state="live"]::before {
+  content: "";
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.draw-toolbar p[data-state="cached"] { color: var(--orange); }
+.prize-value.pending { color: var(--muted); font-size: 14px; font-weight: 500; letter-spacing: 0; }
+.summary-item .prize-value { flex-shrink: 0; }
+@media (max-width: 580px) {
+  .draw-toolbar { gap: 12px; }
+  .draw-toolbar p { font-size: 12px; line-height: 1.45; }
+}

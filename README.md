@@ -39,6 +39,16 @@ La web no carga Firebase ni recoge estadísticas. Firebase Analytics se utiliza 
 
 La temporada actual se consulta en `LoteriaNavidadCurrentStatus.json` (2026) y `LoteriaElNinoCurrentStatus.json` (2027). Antes del inicio, `status: 0` muestra «El sorteo aún no ha comenzado» y los décimos quedan pendientes. Los conjuntos históricos siguen disponibles al seleccionar su año. Una respuesta con estado cero que supere la fecha prevista se muestra como pendiente de actualización; nunca sustituye una lista válida ya publicada para ese mismo sorteo. El lector admite el campo `year` de los nuevos resultados y exige que coincida con la fecha y con los otros documentos.
 
-Validación del 22 de octubre: 24 pruebas de contrato y persistencia; en navegador se comprobó el estado previo de ambos sorteos, guardar un décimo como pendiente y consultar el primer premio `06703` del histórico de El Niño 2026.
+En la ventana del sorteo, una pestaña visible y con conexión consulta los
+resultados cada minuto y cada cinco minutos mientras se verifica la lista.
+La hora de actualización se toma del resumen publicado y se muestra en
+horario de Madrid. El refresco se detiene al ocultar la pestaña, al recibir
+el estado verificado o al terminar la ventana de publicación. Se mantienen
+los botones de actualización manual.
+
+La colección y la última consulta se recalculan con cada cambio. Un fallo
+de red, una respuesta anterior o una lista provisional que pierda premios
+no sustituyen los datos válidos. Solo el estado verificado permite mostrar
+un resultado negativo definitivo.
 
 Ver [RELEASE-2026.md](RELEASE-2026.md) para validación, límites de paridad y preparación del servicio de datos. Ninguna comprobación sustituye la lista oficial de SELAE.
