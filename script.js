@@ -54,7 +54,7 @@ const STATUS_COPY = Object.freeze({
   1: ['Sorteo en curso', 'Los premios son provisionales. Todavía pueden salir nuevos números y aumentar los importes.'],
   2: ['Sorteo finalizado', 'Consulta tus premios y comprueba tu décimo con la lista oficial de SELAE.'],
   3: ['Lista oficial disponible', 'El servidor indica que ya existe una lista oficial.'],
-  4: ['Sorteo finalizado', 'Los resultados del servidor están basados en la lista oficial.'],
+  4: ['Sorteo finalizado', 'Comprueba tu décimo con la lista oficial de SELAE antes de cobrar o descartarlo.'],
 });
 
 const state = {
