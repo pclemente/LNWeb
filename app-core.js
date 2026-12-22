@@ -568,7 +568,7 @@ export function evaluateTicket(ticket, bundle, options = {}) {
   if (prize) {
     return {
       kind: 'winner',
-      title: activeBundle.status === 4 ? '¡Premiado!' : 'Premio provisional',
+      title: activeBundle.status === 1 ? 'Premio provisional' : '¡Premiado!',
       message: `Premio estimado para tu importe: ${formatEuro(prize.estimatedPrizeCents)}.`,
       prize,
       cached: activeBundle.source === 'cache',
@@ -584,8 +584,8 @@ export function evaluateTicket(ticket, bundle, options = {}) {
   if (activeBundle.status === 2 || activeBundle.status === 3) {
     return {
       kind: 'provisional-none',
-      title: 'Pendiente de verificación',
-      message: 'Este número no figura en la lista provisional. Confirma el resultado con SELAE.',
+      title: 'Sorteo finalizado',
+      message: 'Este número no figura en la lista recibida. Comprueba tu décimo con SELAE.',
     };
   }
   return {

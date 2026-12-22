@@ -202,7 +202,11 @@ test('only a verified draw can return a definitive negative result', () => {
     const bundle = validateApiBundle('navidad', bundleInput('navidad', { statusCode }));
     assert.equal(evaluateTicket(ticket, bundle).kind === 'not-winner', statusCode === 4);
     assert.equal(evaluateTicket({ ...ticket, number: '00042' }, bundle).title,
-      statusCode === 4 ? '¡Premiado!' : 'Premio provisional');
+      statusCode === 1 ? 'Premio provisional' : '¡Premiado!');
+    if (statusCode === 2 || statusCode === 3) {
+      assert.equal(evaluateTicket(ticket, bundle).title, 'Sorteo finalizado');
+      assert.doesNotMatch(evaluateTicket(ticket, bundle).message, /provisional/i);
+    }
   }
 });
 
