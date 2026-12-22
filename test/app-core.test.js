@@ -172,6 +172,30 @@ test('stale results and lower interim prizes cannot replace the latest valid lis
   }));
 });
 
+test('a reviewed pedrea correction replaces old cache only with a matching list and intact majors', () => {
+  const before = bundleInput('navidad', { statusCode: 1, numbers: { '76': '2200' } });
+  const storage = new MemoryStorage();
+  writeApiCache(storage, validateApiBundle('navidad', before));
+  const old = readApiCache(storage, 'navidad');
+  const time = before.summary.timestamp + 120;
+  const input = bundleInput('navidad', {
+    statusCode: 1, numbers: { '76': '1200', '66': '1000' },
+    summary: { timestamp: time + 120, correctedAt: time, prizeTotal: 4_000_000 + 12 * 60_000 + 2400 },
+  });
+  const next = validateApiBundle('navidad', input);
+  assert.doesNotThrow(() => checkResultProgress(old, next));
+  assert.equal(next.prizes['00076'], 12000);
+  assert.throws(() => checkResultProgress({ ...old, publishedAt: next.correctedAt }, next), ValidationError);
+  input.summary.numero1 = 124;
+  assert.throws(() => checkResultProgress(old, validateApiBundle('navidad', input)), ValidationError);
+  input.summary.numero1 = 123;
+  input.summary.correctedAt = input.summary.timestamp + 1;
+  assert.throws(() => validateApiBundle('navidad', input), ValidationError);
+  input.summary.correctedAt = time;
+  delete input.numbers['66'];
+  assert.throws(() => validateApiBundle('navidad', input), ValidationError);
+});
+
 test('only a verified draw can return a definitive negative result', () => {
   const ticket = { lottery: 'navidad', drawYear: 2026, number: '00099', stakeCents: 2000 };
   for (const statusCode of [1, 2, 3, 4]) {

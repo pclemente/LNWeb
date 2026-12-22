@@ -260,6 +260,14 @@ export function checkResultProgress(previous, incoming) {
   if (previous.status === 1 && incoming.status < 4 && Object.keys(previous.prizes).some(
     (number) => !(incoming.prizes[number] >= previous.prizes[number])
   )) {
+    // A correction can move a pedrea to a different number. Only accept a
+    // checked edition newer than the cached result, with all majors intact.
+    if (incoming.lottery === 'navidad' && incoming.correctedAt
+        && (!previous.publishedAt || previous.publishedAt < incoming.correctedAt)
+        && previous.summary.every(({ value }, i) => value < 0 || value === incoming.summary[i].value)
+        && Object.values(previous.prizes).reduce((sum, prize) => sum + prize, 0) <= incoming.prizeTotalCents) {
+      return;
+    }
     throw new ValidationError('La nueva lista no incluye todos los premios publicados.');
   }
 }
@@ -412,6 +420,20 @@ export function validateApiBundle(lottery, rawBundle, options = {}) {
     }
   }
 
+  const revision = {};
+  if (normalizedLottery === 'navidad' && ('correctedAt' in rawBundle.summary || 'prizeTotal' in rawBundle.summary)) {
+    const { correctedAt, prizeTotal } = rawBundle.summary;
+    const prizeTotalCents = Object.values(prizes).reduce((sum, prize) => sum + prize, 0);
+    if (!Number.isSafeInteger(correctedAt) || correctedAt > timestamp
+        || correctedAt * 1000 < scheduledDrawDate(normalizedLottery, drawYear).getTime()
+        || summary.some(item => item.value < 0)
+        || !Number.isSafeInteger(prizeTotal) || prizeTotal * 10 !== prizeTotalCents) {
+      throw new ValidationError('La corrección del resumen no coincide con la lista de premios.');
+    }
+    revision.correctedAt = new Date(correctedAt * 1000).toISOString();
+    revision.prizeTotalCents = prizeTotalCents;
+  }
+
   return {
     lottery: normalizedLottery,
     drawYear,
@@ -419,6 +441,7 @@ export function validateApiBundle(lottery, rawBundle, options = {}) {
     prizes,
     summary,
     publishedAt,
+    ...revision,
     source: options.source === 'cache' ? 'cache' : 'network',
     receivedAt: asIsoDate(options.receivedAt, new Date().toISOString()),
   };
